@@ -1,0 +1,62 @@
+name: Build Windows exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[dev,app]" pyinstaller
+      - name: Test
+        run: pytest -q
+      - name: Build pwater.exe (command line; double-click also opens the app)
+        run: pyinstaller --onefile --name pwater --collect-submodules pwater --collect-all wntr --collect-all ezdxf --collect-all pypdfium2 --collect-all pypdfium2_raw --collect-submodules reportlab --collect-data reportlab --collect-all webview --collect-all pythonnet --collect-all clr_loader --hidden-import clr packaging/entry.py
+      - name: Build pwater-app.exe (the app in its own native window, no console)
+        run: pyinstaller --onefile --noconsole --name pwater-app --collect-submodules pwater --collect-all wntr --collect-all ezdxf --collect-all pypdfium2 --collect-all pypdfium2_raw --collect-submodules reportlab --collect-data reportlab --collect-all webview --collect-all pythonnet --collect-all clr_loader --hidden-import clr packaging/entry.py
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $check = dist\pwater.exe selftest
+          Write-Output $check
+          if ($check -notmatch "app page OK") { Write-Error "app page missing from the exe"; exit 1 }
+          if ($check -notmatch "solved OK") { Write-Error "EPANET engine missing from the exe"; exit 1 }
+          if ($check -notmatch "native window library: yes") { Write-Error "native window library missing"; exit 1 }
+          dist\pwater.exe import examples\sample-subdivision.dxf -o smoke\sample.pwater.json --set demand.population=1200 --run
+          if (!(Test-Path smoke\sample.report.pdf)) { Write-Error "no PDF"; exit 1 }
+          if (!(Test-Path smoke\sample.inp)) { Write-Error "no .inp"; exit 1 }
+          python examples\make_sample_building_dxf.py examples
+          dist\pwater.exe import examples\sample-highrise.dxf -o smoke\highrise.pwater.json --run
+          if (!(Test-Path smoke\highrise.report.pdf)) { Write-Error "no building PDF"; exit 1 }
+          dist\pwater.exe import examples\sample-3storey.dxf -o smoke\3storey.pwater.json --run
+          if (!(Test-Path smoke\3storey.report.pdf)) { Write-Error "no 3-storey PDF"; exit 1 }
+          $p = Start-Process dist\pwater.exe -ArgumentList "app","--no-browser","--port","8798" -PassThru
+          Start-Sleep -Seconds 8
+          try { Invoke-WebRequest http://127.0.0.1:8798/ -UseBasicParsing } catch { $code = $_.Exception.Response.StatusCode.value__ }
+          Stop-Process -Id $p.Id
+          if ($code -ne 403) { Write-Error "app server did not start ($code)"; exit 1 }
+          Copy-Item smoke\sample.report.pdf dist\sample-report.pdf
+          Copy-Item smoke\highrise.report.pdf dist\sample-highrise-report.pdf
+          Copy-Item smoke\3storey.report.pdf dist\sample-3storey-direct-report.pdf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pwater-windows-0.3.0
+          path: |
+            dist/pwater-app.exe
+            dist/pwater.exe
+            dist/sample-report.pdf
+            dist/sample-highrise-report.pdf
+            dist/sample-3storey-direct-report.pdf
+            examples/sample-subdivision.dxf
+            examples/sample-3storey.dxf
+            examples/sample-highrise.dxf
+            README.md
